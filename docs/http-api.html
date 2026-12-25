@@ -56,6 +56,8 @@ curl -k -b cookies.txt -H "X-CSRF: $TOKEN" -X POST https://esp32adblock.local/re
 <tr><td><code>GET</code></td><td><code>/log</code></td><td>Recent query log buffer (512-entry ring buffer with UTC timestamps).</td></tr>
 <tr><td><code>GET</code></td><td><code>/census</code></td><td>Passive L2 wire census: tracks clients seen via ARP, DHCP, and DNS.</td></tr>
 <tr><td><code>GET</code></td><td><code>/top</code></td><td>Top queried/blocked domains and clients with 60-bucket history bar chart.</td></tr>
+<tr><td><code>GET</code></td><td><code>/blocked</code></td><td>The 100 most-blocked domains with one-click whitelisting; kept across reboots when an SD card is fitted.</td></tr>
+<tr><td><code>POST</code></td><td><code>/blocked/clear</code></td><td>Empty the blocked-domain log, on the card too.</td></tr>
 <tr><td><code>POST</code></td><td><code>/acl/add</code></td><td>Add client IPv4 address to Access Control List.</td></tr>
 <tr><td><code>POST</code></td><td><code>/acl/remove</code></td><td>Remove client from ACL.</td></tr>
 <tr><td><code>POST</code></td><td><code>/acl/clear</code></td><td>Clear ACL (empty ACL allows all LAN clients).</td></tr>

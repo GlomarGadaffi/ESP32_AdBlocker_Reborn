@@ -5,8 +5,21 @@ firmware's `esp_app_desc` version string comes from `version.txt`.
 
 ## [Unreleased]
 
+### Added
+
+- **Long-term blocked-domain log with one-click whitelisting (#159).** The new
+  `/blocked` page lists the most-blocked domains with a count, first and last
+  time, and a Whitelist button. With an SD card the counts are saved every 20
+  minutes and survive a reboot; without one they are kept in RAM. It keeps
+  one counter per domain (up to 1024) rather than every query, so the file on
+  the card is at most 78 KB, and it stores no client addresses. Off on modules
+  with 4 MB of PSRAM or less.
+
 ### Fixed
 
+- **Adding a domain to the whitelist twice no longer uses two of the 64
+  slots.** The second copy also kept the domain whitelisted after one
+  "remove".
 - **`dns_task` no longer exits on a `select()` error (#152).** Any failure
   other than `EINTR` used to `break` out of the serve loop into the shutdown
   path — sockets closed, task deleted, nothing restarting it — so the board

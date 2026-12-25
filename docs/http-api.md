@@ -59,7 +59,7 @@ metrics fields from `dns_server_metrics_json()` in `dns_server.cpp`.
 | POST | `/pause/resume` | End a timed pause early. `ip=<IPv4>` for one host, `ip=all` for the every-client entry, `ip=every` to clear the table. |
 | POST | `/check` | Test one domain against the shared verdict (#117): reports `BLOCKED`/`ALLOWED` plus which source decided it (`feed`, `whitelist`, `custom`), or `REWRITE -> ip` if a rewrite matched first (#103). |
 | POST | `/auth/set` | Change the admin account (`cur` = current password, `user`, `pass`). Drops every session. |
-| POST | `/whitelist/add` | Add a domain to the whitelist. |
+| POST | `/whitelist/add` | Add a domain to the whitelist. Adding one that is already there succeeds and changes nothing. `next=/blocked` returns to that page instead of `/`; any other value is ignored. |
 | POST | `/whitelist/remove` | Remove a whitelist entry. |
 | POST | `/blocklist/url/set` | Set one of the 4 extra feed URL slots. `https://` only (#90). |
 | POST | `/blocklist/url/clear` | Clear one extra feed slot. |
@@ -68,6 +68,8 @@ metrics fields from `dns_server_metrics_json()` in `dns_server.cpp`.
 | POST | `/rewrite/clear` | Remove one rewrite entry, given `domain=<name>` (the name it was set on). Despite the name, this does not clear the whole table — there is no whole-table-clear route; remove entries one at a time. A body without `domain=` 400s. |
 | GET | `/log` | Recent query log (512-entry ring, wall-clock timestamps). |
 | GET | `/top` | Top domains/clients plus the 60-bucket per-minute CSS bar graph. |
+| GET | `/blocked` | The 100 most-blocked domains with count, first and last time, and a button that whitelists each one (#159). Counts are kept for up to 1024 domains; with an SD card they are saved to `blocked.bin` 2 minutes after boot and every 20 minutes after that, and survive a reboot. A file that cannot be read is kept as `blocked.bad`. Off on modules with 4 MB of PSRAM or less. No client address is stored. Names of 63 characters or more, or with characters outside `a-z 0-9 . - _`, are not counted. |
+| POST | `/blocked/clear` | Empty that log. The file follows within seconds, or after a running blocklist reload; until then `/blocked` says the clear is not on the card yet. |
 | GET | `/census` | Passive L2 census (#73): every client seen via ARP, DHCP, or a DNS query, up to 64 MAC-keyed entries. Flags a client "suspected bypass" if it's been on the LAN over 2 minutes but has never sent this board a DNS query — a signal, not proof; it may simply be using another resolver. IP and hostname are last-writer-wins across sighting kinds, so either can briefly show a stale value after a lease change. |
 | POST | `/custom/rules` | Save the custom rules textarea: hosts format, bare domains, `\|\|`/`\|` anchors, `@@` exceptions, and `$important` (#117). Validated as a whole before saving — a rule count over 256, or any single entry 64 characters or longer, is refused (400) with no partial save; an unsupported line (regex, wildcard, an unhandled `$` modifier, ...) is skipped rather than stored, and does not fail the save. |
 | POST | `/acl/add` | Add a client IP to the ACL. |

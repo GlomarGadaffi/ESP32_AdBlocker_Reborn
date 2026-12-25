@@ -135,6 +135,7 @@ bool blocklist_is_blocked(const char *domain, size_t len);
 bool blocklist_is_blocked_nb(const char *domain, size_t len);
 
 /* Whitelist management (stored in NVS, survives reboot) */
+/* True if the domain is on the list afterwards, including when it already was. */
 bool blocklist_whitelist_add(const char *domain);
 bool blocklist_whitelist_remove(const char *domain);
 uint32_t blocklist_whitelist_count(void);

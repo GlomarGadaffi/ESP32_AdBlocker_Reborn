@@ -1,4 +1,5 @@
 #include "query_log.h"
+#include "block_log.h"
 #include "timesync.h"
 #include "crashlog.h"
 #include "esp_heap_caps.h"
@@ -62,6 +63,8 @@ void query_log_record(const char *domain, uint16_t qtype, uint32_t client_ip_hbo
      * survives a panic/watchdog reset the ring's own PSRAM contents can't be
      * trusted through. Recorded even if the PSRAM ring failed to allocate. */
     crashlog_record(domain, qtype, blocked);
+
+    if (blocked) block_log_record(domain, timesync_epoch());   /* (#159) */
 
     if (!s_ring || !s_top_d || !s_top_c) return;
 

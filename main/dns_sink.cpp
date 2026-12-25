@@ -55,6 +55,8 @@
 #include "dot.h"
 #include "localzone.h"
 #include "query_log.h"
+#include "block_log.h"
+#include "esp_psram.h"
 #include "census.h"
 #include "crashlog.h"
 #include "timesync.h"
@@ -1304,6 +1306,7 @@ static void download_task(void *)
     const int64_t save_first_us  =  2LL * 60 * 1000000;
     const int64_t save_period_us = 20LL * 60 * 1000000;
     int64_t next_save_us = esp_timer_get_time() + save_first_us;
+    int64_t next_clear_us = 0;   /* (#159) backoff after a failed clear */
     for (;;) {
         /* #75: persist the clock as the next boot's floor. Self-rate-limiting
          * (~10 min, plus once promptly after each sync) and a no-op until NTP
@@ -1342,9 +1345,14 @@ static void download_task(void *)
         }
         if (now_us >= next_save_us) {
             dns_server_cache_save();                                  /* #79 */
+            block_log_save();                 /* #159; no-op without a card */
             next_save_us = esp_timer_get_time() + save_period_us;
             continue;
         }
+        /* A cleared log must not come back after a reboot, so that save does
+         * not wait for the period. */
+        if (now_us >= next_clear_us && block_log_save_requested() && !block_log_save())
+            next_clear_us = esp_timer_get_time() + 30LL * 1000000;
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
@@ -2128,11 +2136,17 @@ extern "C" void app_main(void)
     bypass_init();
     pause_init();
     query_log_init();
+    /* (#159) Modules with 4 MB of PSRAM or less have none to spare: this table
+     * would take what the forward cache and TLS need, and dns_task cannot start
+     * without its cache. */
+    if (esp_psram_get_size() > 4u * 1024u * 1024u) block_log_init();
     census_init();
 
 #if CONFIG_ADBLOCK_NET_ETH
     /* Mount SD card (SPI3 — separate bus from W5500) */
     sd_mount();
+    /* Before the DNS task exists, so nothing records while it loads (#159). */
+    if (s_sd_card) block_log_attach(SD_MOUNT);
 #endif
 
     /* Start DNS sinkhole (Core 1, priority 10). Upstream = the DHCP-provided

@@ -1054,6 +1054,8 @@ void blocklist_set_paused(bool paused)
     ESP_LOGW(TAG, "Ad blocking %s", paused ? "PAUSED (all queries allowed)" : "resumed");
 }
 
+static bool wl_contains_locked(const char *domain, size_t len);   /* IRAM_ATTR on the definition */
+
 /* (#99) The NVS write happens AFTER the mutex is released. Holding it across
  * a flash commit (5-100 ms) made every whitelist edit a window in which both
  * verdict paths failed their bounded take and sinkholed whitelisted names —
@@ -1063,8 +1065,11 @@ bool blocklist_whitelist_add(const char *domain)
 {
     if (strlen(domain) >= sizeof(s_whitelist[0])) return false;  /* #41: reject oversized */
     xSemaphoreTake(s_wl_mutex, portMAX_DELAY);
-    bool ok = false;
-    if (s_wl_count < WHITELIST_MAX) {
+    /* A repeat add (a double click on /blocked) must not use up a second slot,
+     * nor leave a copy behind when the entry is removed. It still saves, which
+     * repairs an earlier add whose flash write failed. */
+    bool ok = wl_contains_locked(domain, strlen(domain));
+    if (!ok && s_wl_count < WHITELIST_MAX) {
         snprintf(s_whitelist[s_wl_count], sizeof(s_whitelist[0]), "%s", domain);
         s_wl_count++;
         ok = true;

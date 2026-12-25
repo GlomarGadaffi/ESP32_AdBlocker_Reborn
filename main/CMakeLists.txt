@@ -12,6 +12,7 @@ idf_component_register(
         "bypass.c"
         "pause.c"
         "query_log.c"
+        "block_log.c"
         "census.c"
         "crashlog.c"
         "timesync.c"
