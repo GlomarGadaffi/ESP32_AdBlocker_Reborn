@@ -44,11 +44,21 @@ bool block_log_init(void);
 
 /* Restore from dir (the SD mount point) and enable saving there. Call once at
  * boot, before the DNS task starts, and only if a card is mounted. Returns the
- * number of domains restored. */
+ * number of domains restored.
+ *
+ * A file that exists but cannot be loaded is renamed to blocked.bad, never
+ * overwritten. If even that fails, saving stays off for this boot. */
 uint32_t block_log_attach(const char *dir);
 
-/* True once block_log_attach() has been called: counts survive a reboot. */
-bool block_log_persistent(void);
+typedef enum {
+    BLOCK_LOG_OFF,            /* no table: too little PSRAM */
+    BLOCK_LOG_RAM_ONLY,       /* no usable card: lost on reboot */
+    BLOCK_LOG_CLEAR_PENDING,  /* cleared here, not yet on the card */
+    BLOCK_LOG_SAVE_FAILED,    /* the last save did not reach the card */
+    BLOCK_LOG_SAVING,         /* saved periodically */
+} block_log_status_t;
+
+block_log_status_t block_log_status(void);
 
 /* Count one blocked query. epoch_s = 0 if the clock is not synced. Called from
  * dns_task only. */
@@ -64,7 +74,7 @@ uint32_t block_log_count(void);
 /* Forget everything and ask for the file to be rewritten empty. */
 void block_log_clear(void);
 
-/* True if block_log_clear() is waiting for its save. */
+/* True until a block_log_clear() has reached the card. */
 bool block_log_save_requested(void);
 
 /* Write the snapshot if anything changed since the last one. Single caller

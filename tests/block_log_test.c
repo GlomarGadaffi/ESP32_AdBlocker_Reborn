@@ -8,6 +8,16 @@
  * Includes the .c so a test can drop the table and "reboot".
  */
 #include "../main/block_log.c"
+#ifdef _WIN32
+#include <direct.h>
+#define make_dir(p)   _mkdir(p)
+#define remove_dir(p) _rmdir(p)
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#define make_dir(p)   mkdir(p, 0755)
+#define remove_dir(p) rmdir(p)
+#endif
 
 static int g_fail = 0;
 #define CHECK(cond, ...) do { if (!(cond)) { \
@@ -15,6 +25,7 @@ static int g_fail = 0;
 
 #define BIN "./blocked.bin"
 #define TMP "./blocked.tmp"
+#define BAD "./blocked.bad"
 
 static BlockLogEntry g_out[BLOCK_LOG_ENTRIES];
 
@@ -25,6 +36,7 @@ static void reboot(void)
     s_attached = false;
     atomic_store(&s_dirty, false);
     atomic_store(&s_save_requested, false);
+    atomic_store(&s_save_failed, false);
     CHECK(block_log_init(), "init");
 }
 
@@ -32,12 +44,20 @@ static void fresh(void)
 {
     remove(BIN);
     remove(TMP);
+    remove(BAD);
     reboot();
 }
 
 static void hit(const char *name, uint32_t times, uint32_t epoch)
 {
     for (uint32_t i = 0; i < times; i++) block_log_record(name, epoch);
+}
+
+static bool exists(const char *path)
+{
+    FILE *f = fopen(path, "rb");
+    if (f) fclose(f);
+    return f != NULL;
 }
 
 static void flip_byte(const char *path, long at)
@@ -113,9 +133,9 @@ static void test_persistence(void)
     printf("save and restore\n");
     fresh();
     hit("early.example.com", 1, 1);
-    CHECK(!block_log_persistent() && !block_log_save(), "no card: nothing saved");
+    CHECK(block_log_status() == BLOCK_LOG_RAM_ONLY && !block_log_save(), "no card: nothing saved");
     CHECK(block_log_attach(".") == 0, "no file yet");
-    CHECK(block_log_persistent(), "attached");
+    CHECK(block_log_status() == BLOCK_LOG_SAVING, "attached");
     hit("a.example.com", 3, 111);
     hit("b.example.com", 9, 222);
     CHECK(block_log_save(), "first save");
@@ -164,11 +184,13 @@ static void test_damage(void)
     CHECK(rename(BIN, TMP) == 0, "power cut before the rename");
     reboot();
     CHECK(block_log_attach(".") == 1, "finished temporary file is used");
+    CHECK(exists(BIN) && !exists(TMP), "and renamed, so the next save cannot truncate it");
 
-    flip_byte(TMP, HDR_SZ + BLOCK_LOG_NAME_CAP);
+    flip_byte(BIN, HDR_SZ + BLOCK_LOG_NAME_CAP);
     reboot();
     CHECK(block_log_attach(".") == 0, "bad checksum refused");
     CHECK(block_log_count() == 0, "and leaves the table empty");
+    CHECK(exists(BAD) && !exists(BIN), "the unreadable file is kept aside");
 
     hit("a.example.com", 3, 1);
     CHECK(block_log_save(), "save over the damaged leftover");
@@ -181,6 +203,52 @@ static void test_damage(void)
     if (f) fclose(f);
     reboot();
     CHECK(block_log_attach(".") == 0, "truncated file refused");
+}
+
+/* A directory where a file should be makes that step fail on every host. */
+static void test_card_errors(void)
+{
+    printf("card errors\n");
+    fresh();
+    CHECK(make_dir(BIN) == 0, "blocked.bin cannot be opened as a file");
+    CHECK(make_dir(BAD) == 0 && make_dir(BAD "/x") == 0, "nor moved aside");
+    CHECK(block_log_attach(".") == 0, "nothing loaded");
+    CHECK(block_log_status() == BLOCK_LOG_RAM_ONLY, "so saving stays off");
+    remove_dir(BAD "/x"); remove_dir(BAD); remove_dir(BIN);
+
+    fresh();
+    block_log_attach(".");
+    hit("a.example.com", 3, 1);
+    CHECK(block_log_save(), "save");
+    CHECK(make_dir(TMP) == 0, "the temporary file cannot be written");
+    block_log_clear();
+    CHECK(!block_log_save(), "the save after a clear fails");
+    CHECK(block_log_save_requested(), "and is still wanted");
+    CHECK(block_log_status() == BLOCK_LOG_CLEAR_PENDING, "and reported");
+    remove_dir(TMP);
+    CHECK(block_log_save() && !block_log_save_requested(), "a retry succeeds");
+    hit("a.example.com", 1, 1);
+    CHECK(make_dir(TMP) == 0, "break it again");
+    CHECK(!block_log_save() && !block_log_save_requested(), "a periodic save fails");
+    CHECK(block_log_status() == BLOCK_LOG_SAVE_FAILED, "and is reported");
+    remove_dir(TMP);
+    CHECK(block_log_save() && block_log_status() == BLOCK_LOG_SAVING, "until one succeeds");
+}
+
+static void test_duplicate_record(void)
+{
+    printf("a domain written twice is restored once\n");
+    fresh();
+    block_log_attach(".");
+    hit("a.example.com", 5, 1);
+    /* Same set, second way: what an eviction during a save leaves in the file. */
+    BlockLogEntry *set = set_of("a.example.com", 13);
+    set[1] = set[0];
+    set[1].hits = 9;
+    CHECK(block_log_save(), "save");
+    reboot();
+    CHECK(block_log_attach(".") == 1, "one entry");
+    CHECK(block_log_top(g_out, 2) == 1 && g_out[0].hits == 9, "with the larger count");
 }
 
 static void test_clear(void)
@@ -207,9 +275,12 @@ int main(void)
     test_persistence();
     test_full_table_round_trip();
     test_damage();
+    test_card_errors();
+    test_duplicate_record();
     test_clear();
     remove(BIN);
     remove(TMP);
+    remove(BAD);
     if (g_fail) printf("%d FAILED\n", g_fail);
     else        printf("all block_log tests passed\n");
     return g_fail ? 1 : 0;

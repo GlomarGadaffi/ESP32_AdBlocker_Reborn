@@ -12,7 +12,8 @@ firmware's `esp_app_desc` version string comes from `version.txt`.
   time, and a Whitelist button. With an SD card the counts are saved every 20
   minutes and survive a reboot; without one they are kept in RAM. It keeps
   one counter per domain (up to 1024) rather than every query, so the file on
-  the card is at most 78 KB, and it stores no client addresses.
+  the card is at most 78 KB, and it stores no client addresses. Off on modules
+  with less than 4 MB of PSRAM.
 
 ### Fixed
 

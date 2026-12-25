@@ -1,5 +1,6 @@
 #include "block_log.h"
 #include "murmur3.h"
+#include <errno.h>
 #include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
@@ -40,9 +41,11 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 static BlockLogEntry *s_tab = NULL;
 static char           s_path[PATH_CAP];
 static char           s_tmp[PATH_CAP];
+static char           s_bad[PATH_CAP];
 static bool           s_attached = false;
 static atomic_bool    s_dirty;
 static atomic_bool    s_save_requested;
+static atomic_bool    s_save_failed;
 
 static void put_u32(uint8_t *p, uint32_t v)
 {
@@ -174,7 +177,13 @@ void block_log_clear(void)
     atomic_store(&s_save_requested, true);
 }
 
-bool block_log_persistent(void) { return s_attached; }
+block_log_status_t block_log_status(void)
+{
+    if (!s_tab) return BLOCK_LOG_OFF;
+    if (!s_attached) return BLOCK_LOG_RAM_ONLY;
+    if (atomic_load(&s_save_requested)) return BLOCK_LOG_CLEAR_PENDING;
+    return atomic_load(&s_save_failed) ? BLOCK_LOG_SAVE_FAILED : BLOCK_LOG_SAVING;
+}
 
 bool block_log_save_requested(void)
 {
@@ -208,36 +217,71 @@ static int32_t read_snapshot(FILE *f, bool apply)
         if (len == 0 || e.hits == 0) continue;
         BlockLogEntry *set = set_of(e.name, len);
         for (int w = 0; w < BLOCK_LOG_WAYS; w++) {
-            if (set[w].hits == 0) { set[w] = e; break; }
+            /* A domain evicted and counted again while the snapshot was being
+             * written can be in it twice: keep the larger count. */
+            if (set[w].hits != 0 && strcmp(set[w].name, e.name) != 0) continue;
+            if (e.hits > set[w].hits) set[w] = e;
+            break;
         }
     }
     return sum == get_u32(hdr + 12) ? (int32_t)count : -1;
 }
 
+typedef enum { LOAD_MISSING, LOAD_OK, LOAD_FAILED } load_t;
+
+/* The table is empty unless this returns LOAD_OK. */
+static load_t load_file(const char *path)
+{
+    /* SD over SPI sometimes fails a single read. */
+    for (int attempt = 0; attempt < 3; attempt++) {
+        errno = 0;
+        FILE *f = fopen(path, "rb");
+        if (!f) {
+            if (errno == ENOENT) return LOAD_MISSING;
+            continue;
+        }
+        bool ok = read_snapshot(f, false) >= 0 && read_snapshot(f, true) >= 0;
+        fclose(f);
+        if (ok) return LOAD_OK;
+        memset(s_tab, 0, BLOCK_LOG_ENTRIES * sizeof(BlockLogEntry));
+    }
+    return LOAD_FAILED;
+}
+
+static bool make_path(char *out, const char *dir, const char *file)
+{
+    int n = snprintf(out, PATH_CAP, "%s/%s", dir, file);
+    return n > 0 && n < PATH_CAP;
+}
+
 uint32_t block_log_attach(const char *dir)
 {
     if (!s_tab || !dir) return 0;
-    int a = snprintf(s_path, sizeof(s_path), "%s/blocked.bin", dir);
-    int b = snprintf(s_tmp,  sizeof(s_tmp),  "%s/blocked.tmp", dir);
-    if (a < 0 || b < 0 || a >= (int)sizeof(s_path) || b >= (int)sizeof(s_tmp)) return 0;
-    s_attached = true;
+    if (!make_path(s_path, dir, "blocked.bin") || !make_path(s_tmp, dir, "blocked.tmp") ||
+        !make_path(s_bad, dir, "blocked.bad")) return 0;
 
-    /* A power cut between block_log_save()'s remove and rename leaves only the
-     * finished temporary file. The checksum tells it from a half-written one. */
-    const char *candidates[2] = { s_path, s_tmp };
-    for (int i = 0; i < 2; i++) {
-        FILE *f = fopen(candidates[i], "rb");
-        if (!f) continue;
-        bool ok = read_snapshot(f, false) >= 0 && read_snapshot(f, true) >= 0;
-        fclose(f);
-        if (ok) {
-            uint32_t n = block_log_count();
-            ESP_LOGI(TAG, "%u blocked domains restored from %s", (unsigned)n, candidates[i]);
-            return n;
+    load_t main_file = load_file(s_path);
+    if (main_file == LOAD_FAILED) {
+        /* It may be readable next time, or on a PC: do not save over it. */
+        remove(s_bad);
+        if (rename(s_path, s_bad) != 0) {
+            ESP_LOGW(TAG, "%s cannot be read or moved: not saving this boot", s_path);
+            return 0;
         }
-        ESP_LOGW(TAG, "%s is damaged, ignored", candidates[i]);
+        ESP_LOGW(TAG, "%s cannot be read, kept as %s", s_path, s_bad);
     }
-    return 0;
+    /* A power cut between block_log_save()'s remove and rename leaves only the
+     * finished temporary file. The checksum tells it from a half-written one.
+     * Give it its real name now: the next save starts by truncating it. */
+    bool from_tmp = main_file != LOAD_OK && load_file(s_tmp) == LOAD_OK;
+    if (from_tmp && rename(s_tmp, s_path) != 0) {
+        ESP_LOGW(TAG, "%s cannot be renamed: not saving this boot", s_tmp);
+        return block_log_count();
+    }
+    s_attached = true;
+    uint32_t n = (from_tmp || main_file == LOAD_OK) ? block_log_count() : 0;
+    ESP_LOGI(TAG, "%u blocked domains restored", (unsigned)n);
+    return n;
 }
 
 static bool write_snapshot(FILE *f)
@@ -276,7 +320,7 @@ bool block_log_save(void)
     if (!s_tab || !s_attached) return false;
     /* Both flags drop before the table is read, so a record or clear that lands
      * during the write raises them again and is not lost. */
-    atomic_store(&s_save_requested, false);
+    bool requested = atomic_exchange(&s_save_requested, false);
     if (!atomic_exchange(&s_dirty, false)) return true;
 
     FILE *f = fopen(s_tmp, "wb");
@@ -293,8 +337,10 @@ bool block_log_save(void)
         remove(s_tmp);
     }
     if (!ok) {
-        atomic_store(&s_dirty, true);   /* retried on the next period */
+        atomic_store(&s_dirty, true);   /* the caller tries again later */
+        if (requested) atomic_store(&s_save_requested, true);
         ESP_LOGW(TAG, "saving %s failed", s_path);
     }
+    atomic_store(&s_save_failed, !ok);
     return ok;
 }

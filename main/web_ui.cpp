@@ -2486,6 +2486,19 @@ static void fmt_epoch(char *out, size_t cap, uint32_t epoch_s)
     strftime(out, cap, "%Y-%m-%d %H:%M", &tmv);
 }
 
+static const char *block_log_status_text(void)
+{
+    switch (block_log_status()) {
+    case BLOCK_LOG_OFF:           return "<b>Off: this board has too little PSRAM.</b>";
+    case BLOCK_LOG_RAM_ONLY:      return "<b>No usable SD card: these counts are lost on reboot.</b>";
+    case BLOCK_LOG_CLEAR_PENDING: return "<b>Cleared, but not on the SD card yet: a reboot now "
+                                         "would bring the old counts back.</b>";
+    case BLOCK_LOG_SAVE_FAILED:   return "<b>The last save to the SD card failed: check the card.</b>";
+    case BLOCK_LOG_SAVING:        break;
+    }
+    return "Saved to the SD card every 20 minutes.";
+}
+
 static esp_err_t handle_blocked(httpd_req_t *r)
 {
     static constexpr uint32_t SHOW_MAX = 100;
@@ -2493,10 +2506,11 @@ static esp_err_t handle_blocked(httpd_req_t *r)
     uint32_t n = block_log_top(top, SHOW_MAX);
     char csrf[33] = ""; web_auth_session_csrf(s_req_sid, csrf, sizeof(csrf));
 
-    /* A row is at most ~330 bytes (62-character name, printed twice). */
-    static EXT_RAM_BSS_ATTR char page[36864];
-    PageBuf pb(page, sizeof(page));
-    pb.append(
+    /* Sent in pieces of 8 rows, so the buffer stays small on boards with
+     * little PSRAM. A row is at most ~330 bytes (62-character name, twice). */
+    static EXT_RAM_BSS_ATTR char page[4096];
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    esp_err_t err = httpd_resp_sendstr_chunk(r,
         "<!DOCTYPE html><html><head><meta charset=utf-8>"
         "<meta name=viewport content='width=device-width,initial-scale=1'>"
         "<title>Blocked Domains</title>"
@@ -2511,37 +2525,49 @@ static esp_err_t handle_blocked(httpd_req_t *r)
         "button{font:inherit;background:var(--face-raised);color:var(--ink);border:1px solid var(--line);border-radius:2px;padding:.2em .7em;cursor:pointer}"
         ".ok{color:var(--ok)}a{color:var(--brass)}</style></head><body>"
         "<h2>Blocked Domains <small>(<a href='/'>home</a>)</small></h2>");
-    pb.appendf("<p>Top %" PRIu32 " of %" PRIu32 " domains held (at most %d; the least-blocked "
-               "make room for new ones). %s Times are UTC.</p>",
-               n, block_log_count(), BLOCK_LOG_ENTRIES,
-               block_log_persistent()
-                   ? "Saved to the SD card every 20 minutes."
-                   : "<b>No SD card: these counts are lost on reboot.</b>");
+    int pg = 0;
     /* One form for the whole table: the clicked button supplies `domain`. */
-    pb.appendf("<form method=post action='/whitelist/add?csrf=%s'>"
-               "<input type=hidden name=next value='/blocked'>"
-               "<table><tr><th>Domain</th><th>Blocked</th><th>First</th>"
-               "<th>Last</th><th></th></tr>", csrf);
-    for (uint32_t i = 0; i < n && pb.has_room(400); i++) {
+    page_appendf(page, sizeof(page), &pg,
+        "<p>Top %" PRIu32 " of %" PRIu32 " domains held (at most %d; the least-blocked "
+        "make room for new ones). %s Times are UTC.</p>"
+        "<form method=post action='/whitelist/add?csrf=%s'>"
+        "<input type=hidden name=next value='/blocked'>"
+        "<table><tr><th>Domain</th><th>Blocked</th><th>First</th>"
+        "<th>Last</th><th></th></tr>",
+        n, block_log_count(), BLOCK_LOG_ENTRIES, block_log_status_text(), csrf);
+    for (uint32_t i = 0; i < n && err == ESP_OK; i++) {
         const BlockLogEntry *e = &top[i];
         char safe[BLOCK_LOG_NAME_CAP * 2]; web_html_escape(safe, sizeof(safe), e->name);
         char first[20], last[20];
         fmt_epoch(first, sizeof(first), e->first_s);
         fmt_epoch(last, sizeof(last), e->last_s);
-        pb.appendf("<tr><td>%s</td><td>%" PRIu32 "</td><td>%s</td><td>%s</td><td>",
-                   safe, e->hits, first, last);
+        page_appendf(page, sizeof(page), &pg,
+            "<tr><td>%s</td><td>%" PRIu32 "</td><td>%s</td><td>%s</td><td>",
+            safe, e->hits, first, last);
         /* Only an explicit ALLOW hides the button. NO_MATCH must not: a name
-         * blocked for its CNAME target has no match of its own (#74). */
-        if (blocklist_verdict(e->name, strlen(e->name)).state == BL_ALLOW)
-            pb.append("<span class=ok>allowed now</span></td></tr>");
+         * blocked for its CNAME target has no match of its own (#74). A block
+         * ranked above the whitelist (1) is a custom $important rule. */
+        bl_verdict_t v = blocklist_verdict(e->name, strlen(e->name));
+        if (v.state == BL_ALLOW)
+            page_appendf(page, sizeof(page), &pg, "<span class=ok>allowed now</span>");
+        else if (v.state == BL_BLOCK && v.rank > 1)
+            page_appendf(page, sizeof(page), &pg, "your $important rule");
         else
-            pb.appendf("<button name=domain value='%s'>Whitelist</button></td></tr>", safe);
+            page_appendf(page, sizeof(page), &pg,
+                "<button name=domain value='%s'>Whitelist</button>", safe);
+        page_appendf(page, sizeof(page), &pg, "</td></tr>");
+        if (i % 8 == 7) {
+            err = httpd_resp_send_chunk(r, page, pg);
+            pg = 0;
+        }
     }
-    pb.appendf("</table></form>"
-               "<form method=post action='/blocked/clear?csrf=%s'>"
-               "<p><button>Clear this log</button></p></form></body></html>", csrf);
-    httpd_resp_set_type(r, "text/html; charset=utf-8");
-    return pb.send(r);
+    page_appendf(page, sizeof(page), &pg,
+        "</table></form>"
+        "<form method=post action='/blocked/clear?csrf=%s'>"
+        "<p><button>Clear this log</button></p></form></body></html>", csrf);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(r, page, pg);
+    if (err == ESP_OK) err = httpd_resp_send_chunk(r, nullptr, 0);
+    return err;
 }
 
 /* ── POST /blocked/clear — forget the long-term log (#159) ──────── */

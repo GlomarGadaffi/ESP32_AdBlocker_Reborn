@@ -1066,13 +1066,10 @@ bool blocklist_whitelist_add(const char *domain)
     if (strlen(domain) >= sizeof(s_whitelist[0])) return false;  /* #41: reject oversized */
     xSemaphoreTake(s_wl_mutex, portMAX_DELAY);
     /* A repeat add (a double click on /blocked) must not use up a second slot,
-     * nor leave a copy behind when the entry is removed. */
-    if (wl_contains_locked(domain, strlen(domain))) {
-        xSemaphoreGive(s_wl_mutex);
-        return true;
-    }
-    bool ok = false;
-    if (s_wl_count < WHITELIST_MAX) {
+     * nor leave a copy behind when the entry is removed. It still saves, which
+     * repairs an earlier add whose flash write failed. */
+    bool ok = wl_contains_locked(domain, strlen(domain));
+    if (!ok && s_wl_count < WHITELIST_MAX) {
         snprintf(s_whitelist[s_wl_count], sizeof(s_whitelist[0]), "%s", domain);
         s_wl_count++;
         ok = true;

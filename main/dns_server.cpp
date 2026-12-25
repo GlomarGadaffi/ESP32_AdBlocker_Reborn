@@ -9,6 +9,7 @@
 #include "dot.h"
 #include "localzone.h"
 #include "query_log.h"
+#include "block_log.h"
 #include "census.h"
 #include "timesync.h"
 #include "esp_log.h"
@@ -1492,6 +1493,18 @@ void DnsSinkServer::run_loop()
                                              cloak_blocked, sizeof(cloak_blocked));
                 if (blen > 0) { pkt = cloak_blocked; plen = blen; }
                 else           cloaked = false;  /* couldn't synthesize — fall through as-is */
+            }
+            /* (#159) The query log took these as allowed when they were
+             * forwarded, so the block has to be counted here: once for the
+             * requester and each coalesced waiter, none for a refresh nobody
+             * is waiting on. */
+            if (cloaked && !ue->refresh_only) {
+                char cl_name[256]; size_t cl_len;
+                if (dns_extract_qname(pkt, plen, sizeof(DnsHeader),
+                                      cl_name, sizeof(cl_name), &cl_len) > 0) {
+                    for (int w = -1; w < (int)ue->n_wait; w++)
+                        block_log_record(cl_name, timesync_epoch());
+                }
             }
 
             /* rewrite transaction ID back to client's original */
