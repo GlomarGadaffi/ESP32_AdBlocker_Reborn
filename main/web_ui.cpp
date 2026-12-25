@@ -11,6 +11,7 @@
 #include "dot.h"
 #include "localzone.h"
 #include "query_log.h"
+#include "block_log.h"
 #include "census.h"
 #include "crashlog.h"
 #include "lwip/sockets.h"
@@ -983,6 +984,7 @@ static esp_err_t handle_status(httpd_req_t *r)
         "roughly 1 domain in 350,000. Whitelisting is the fix &mdash; it is checked "
         "ahead of the blocklist.</small></p>"
         "<a href='/log'>Query log</a> &nbsp; <a href='/top'>Top lists</a>"
+        " &nbsp; <a href='/blocked'>Blocked domains</a>"
         " &nbsp; <a href='/census'>LAN census</a>"
         " &nbsp; <a href='/metrics/view'>Metrics</a>"
         " (<a href='/metrics'>JSON</a>)"
@@ -2045,8 +2047,11 @@ static esp_err_t handle_wl_add(httpd_req_t *r)
             "Whitelist is full (max 64), or the domain is too long");
         return ESP_FAIL;
     }
+    /* Return to the page the button was on. Compared, never echoed, so this
+     * cannot redirect anywhere else. */
+    char next[16]; web_form_field(body, "next", next, sizeof(next));
     httpd_resp_set_status(r, "303 See Other");
-    httpd_resp_set_hdr(r, "Location", "/");
+    httpd_resp_set_hdr(r, "Location", strcmp(next, "/blocked") == 0 ? "/blocked" : "/");
     httpd_resp_send(r, nullptr, 0);
     return ESP_OK;
 }
@@ -2439,7 +2444,7 @@ static esp_err_t handle_log(httpd_req_t *r)
         "th{background:var(--face-raised);color:var(--ink);letter-spacing:.06em;text-transform:uppercase}"
         ".blk{color:var(--alert);font-weight:bold}.rw{color:var(--brass);font-weight:bold}.ok{color:var(--ok)}"
         "a{color:var(--brass)}</style></head><body>"
-        "<h2>Query Log <small>(<a href='/'>home</a>)</small></h2>"
+        "<h2>Query Log <small>(<a href='/'>home</a>, <a href='/blocked'>blocked domains</a>)</small></h2>"
         "<table><tr><th>Time (UTC)</th><th>Client</th><th>Domain</th>"
         "<th>Type</th><th>Result</th></tr>");
     for (uint32_t i = 0; i < n && pg < (int)sizeof(page) - 256; i++) {
@@ -2469,6 +2474,86 @@ static esp_err_t handle_log(httpd_req_t *r)
     }
     page_appendf(page, sizeof(page), &pg, "</table></body></html>");
     send_html(r, page);
+    return ESP_OK;
+}
+
+/* ── GET /blocked — long-term blocked domains, whitelist in one click (#159) ─ */
+static void fmt_epoch(char *out, size_t cap, uint32_t epoch_s)
+{
+    if (!epoch_s) { snprintf(out, cap, "-"); return; }
+    time_t t = (time_t)epoch_s;
+    struct tm tmv; gmtime_r(&t, &tmv);
+    strftime(out, cap, "%Y-%m-%d %H:%M", &tmv);
+}
+
+static esp_err_t handle_blocked(httpd_req_t *r)
+{
+    static constexpr uint32_t SHOW_MAX = 100;
+    static EXT_RAM_BSS_ATTR BlockLogEntry top[SHOW_MAX];
+    uint32_t n = block_log_top(top, SHOW_MAX);
+    char csrf[33] = ""; web_auth_session_csrf(s_req_sid, csrf, sizeof(csrf));
+
+    /* A row is at most ~330 bytes (62-character name, printed twice). */
+    static EXT_RAM_BSS_ATTR char page[36864];
+    PageBuf pb(page, sizeof(page));
+    pb.append(
+        "<!DOCTYPE html><html><head><meta charset=utf-8>"
+        "<meta name=viewport content='width=device-width,initial-scale=1'>"
+        "<title>Blocked Domains</title>"
+        "<style>"
+        ":root{--bg:#fefefe;--face-raised:#f0f0f0;--ink:#454545;--brass:#07a;--line:#ddd;--ok:#1a7f37;--mono:ui-monospace,Consolas,monospace;}"
+        "@media(prefers-color-scheme:dark){:root{--bg:#0e1117;--face-raised:#1f242c;--ink:#d9d9d9;--brass:#00a2e7;--line:#30363d;--ok:#5fd377;}}"
+        "body{font-family:var(--mono);color:var(--ink);background:var(--bg);max-width:920px;margin:1.5em auto;padding:0 .5em;line-height:1.5}"
+        "table{border-collapse:collapse;width:100%;font-size:.88em}"
+        "td,th{border:1px solid var(--line);padding:.35em .6em}"
+        "td:first-child{word-break:break-all}"
+        "th{background:var(--face-raised);letter-spacing:.06em;text-transform:uppercase}"
+        "button{font:inherit;background:var(--face-raised);color:var(--ink);border:1px solid var(--line);border-radius:2px;padding:.2em .7em;cursor:pointer}"
+        ".ok{color:var(--ok)}a{color:var(--brass)}</style></head><body>"
+        "<h2>Blocked Domains <small>(<a href='/'>home</a>)</small></h2>");
+    pb.appendf("<p>Top %" PRIu32 " of %" PRIu32 " domains held (at most %d; the least-blocked "
+               "make room for new ones). %s Times are UTC.</p>",
+               n, block_log_count(), BLOCK_LOG_ENTRIES,
+               block_log_persistent()
+                   ? "Saved to the SD card every 20 minutes."
+                   : "<b>No SD card: these counts are lost on reboot.</b>");
+    /* One form for the whole table: the clicked button supplies `domain`. */
+    pb.appendf("<form method=post action='/whitelist/add?csrf=%s'>"
+               "<input type=hidden name=next value='/blocked'>"
+               "<table><tr><th>Domain</th><th>Blocked</th><th>First</th>"
+               "<th>Last</th><th></th></tr>", csrf);
+    for (uint32_t i = 0; i < n && pb.has_room(400); i++) {
+        const BlockLogEntry *e = &top[i];
+        char safe[BLOCK_LOG_NAME_CAP * 2]; web_html_escape(safe, sizeof(safe), e->name);
+        char first[20], last[20];
+        fmt_epoch(first, sizeof(first), e->first_s);
+        fmt_epoch(last, sizeof(last), e->last_s);
+        pb.appendf("<tr><td>%s</td><td>%" PRIu32 "</td><td>%s</td><td>%s</td><td>",
+                   safe, e->hits, first, last);
+        /* Only an explicit ALLOW hides the button. NO_MATCH must not: a name
+         * blocked for its CNAME target has no match of its own (#74). */
+        if (blocklist_verdict(e->name, strlen(e->name)).state == BL_ALLOW)
+            pb.append("<span class=ok>allowed now</span></td></tr>");
+        else
+            pb.appendf("<button name=domain value='%s'>Whitelist</button></td></tr>", safe);
+    }
+    pb.appendf("</table></form>"
+               "<form method=post action='/blocked/clear?csrf=%s'>"
+               "<p><button>Clear this log</button></p></form></body></html>", csrf);
+    httpd_resp_set_type(r, "text/html; charset=utf-8");
+    return pb.send(r);
+}
+
+/* ── POST /blocked/clear — forget the long-term log (#159) ──────── */
+static esp_err_t handle_blocked_clear(httpd_req_t *r)
+{
+    if (!csrf_ok(r)) {
+        httpd_resp_send_err(r, HTTPD_403_FORBIDDEN, "CSRF"); return ESP_FAIL;
+    }
+    block_log_clear();
+    httpd_resp_set_status(r, "303 See Other");
+    httpd_resp_set_hdr(r, "Location", "/blocked");
+    httpd_resp_send(r, nullptr, 0);
     return ESP_OK;
 }
 
@@ -2574,7 +2659,7 @@ static esp_err_t handle_top(httpd_req_t *r)
         ".chart{display:flex;align-items:flex-end;gap:2px;height:80px;border-bottom:1px solid var(--line);margin:.5em 0}"
         ".bar{width:10px;display:inline-flex;flex-direction:column;justify-content:flex-end}"
         ".bt{background:var(--brass)}.bb{background:var(--alert)}a{color:var(--brass)}</style></head><body>"
-        "<h2>Stats &amp; Graphs <small>(<a href='/'>home</a>)</small></h2>"
+        "<h2>Stats &amp; Graphs <small>(<a href='/'>home</a>, <a href='/blocked'>blocked domains</a>)</small></h2>"
         "<h3>Query Volume (last %lu minutes)</h3>"
         "<div class=chart>",
         (unsigned long)h_count);
@@ -2843,7 +2928,7 @@ bool web_ui_start(DnsSinkServer *dns)
     cfg.prvtkey_pem      = (const uint8_t *)key;
     cfg.prvtkey_len      = key_len;
     cfg.port_secure      = 443;
-    cfg.httpd.max_uri_handlers = 48;   /* 44 registered as of #73 — keep headroom */
+    cfg.httpd.max_uri_handlers = 52;   /* 48 registered as of #159 — keep headroom */
     cfg.httpd.max_resp_headers = 16;   /* 5 hardening headers + cookie + Location + type */
     cfg.httpd.stack_size       = 16384;
     /* Recycle the least-recently-used connection instead of refusing new ones
@@ -2901,6 +2986,8 @@ bool web_ui_start(DnsSinkServer *dns)
         { "/log",                 HTTP_GET,  H(handle_log)           },
         { "/census",              HTTP_GET,  H(handle_census)        },
         { "/top",                 HTTP_GET,  H(handle_top)           },
+        { "/blocked",             HTTP_GET,  H(handle_blocked)       },
+        { "/blocked/clear",       HTTP_POST, H(handle_blocked_clear) },
         { "/custom/rules",        HTTP_POST, H(handle_custom_rules)  },
         { "/acl/add",             HTTP_POST, H(handle_acl_add)       },
         { "/acl/remove",          HTTP_POST, H(handle_acl_remove)    },

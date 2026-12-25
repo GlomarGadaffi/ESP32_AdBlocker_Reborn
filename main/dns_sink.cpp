@@ -55,6 +55,7 @@
 #include "dot.h"
 #include "localzone.h"
 #include "query_log.h"
+#include "block_log.h"
 #include "census.h"
 #include "crashlog.h"
 #include "timesync.h"
@@ -1342,9 +1343,13 @@ static void download_task(void *)
         }
         if (now_us >= next_save_us) {
             dns_server_cache_save();                                  /* #79 */
+            if (block_log_persistent()) block_log_save();             /* #159 */
             next_save_us = esp_timer_get_time() + save_period_us;
             continue;
         }
+        /* A cleared log must not come back after a reboot, so that save does
+         * not wait for the period. */
+        if (block_log_save_requested()) block_log_save();
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
 }
@@ -2128,11 +2133,14 @@ extern "C" void app_main(void)
     bypass_init();
     pause_init();
     query_log_init();
+    block_log_init();
     census_init();
 
 #if CONFIG_ADBLOCK_NET_ETH
     /* Mount SD card (SPI3 — separate bus from W5500) */
     sd_mount();
+    /* Before the DNS task exists, so nothing records while it loads (#159). */
+    if (s_sd_card) block_log_attach(SD_MOUNT);
 #endif
 
     /* Start DNS sinkhole (Core 1, priority 10). Upstream = the DHCP-provided

@@ -21,33 +21,37 @@ jobs:
 
       - name: Run Host Unit Tests (ASan + UBSan)
         run: |
-          echo "=== 1/7 bl_table_test ==="
+          echo "=== 1/8 bl_table_test ==="
           gcc -O2 -fsanitize=address,undefined -I main -o bl_table_test tests/bl_table_test.c main/bl_table.c
           ./bl_table_test
 
-          echo "=== 2/7 dns_wire_test ==="
+          echo "=== 2/8 dns_wire_test ==="
           gcc -O2 -fsanitize=address,undefined -I main -o dns_wire_test tests/dns_wire_test.c main/dns_wire.c main/domain.c main/murmur3.c
           ./dns_wire_test
 
-          echo "=== 3/7 l2_finish_reply_test ==="
+          echo "=== 3/8 l2_finish_reply_test ==="
           gcc -O2 -fsanitize=address,undefined -o l2_finish_reply_test tests/l2_finish_reply_test.c
           ./l2_finish_reply_test
 
-          echo "=== 4/7 qname_case_scrub_test ==="
+          echo "=== 4/8 qname_case_scrub_test ==="
           gcc -O2 -fsanitize=address,undefined -I main -o qname_case_scrub_test tests/qname_case_scrub_test.c main/domain.c
           ./qname_case_scrub_test
 
-          echo "=== 5/7 rule_parse_test ==="
+          echo "=== 5/8 rule_parse_test ==="
           gcc -O2 -fsanitize=address,undefined -I main -o rule_parse_test tests/rule_parse_test.c main/domain.c
           ./rule_parse_test
 
-          echo "=== 6/7 web_parse_test ==="
+          echo "=== 6/8 web_parse_test ==="
           gcc -O2 -fsanitize=address,undefined -I main -o web_parse_test tests/web_parse_test.c main/web_parse.c
           ./web_parse_test
 
-          echo "=== 7/7 verdict_test ==="
+          echo "=== 7/8 verdict_test ==="
           gcc -O2 -fsanitize=address,undefined -I main -o verdict_test tests/verdict_test.c main/bl_rank.c main/domain.c
           ./verdict_test
+
+          echo "=== 8/8 block_log_test ==="
+          gcc -O2 -Wall -Wextra -Werror -fsanitize=address,undefined -I main -o block_log_test tests/block_log_test.c main/murmur3.c
+          ./block_log_test
 
       - name: Build & Run Standalone Fuzz Replay (ASan + UBSan)
         run: |
