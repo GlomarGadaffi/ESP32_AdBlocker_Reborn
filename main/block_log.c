@@ -9,6 +9,7 @@
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include <unistd.h>
 static const char *TAG = "blocklog";
 /* Held for one set scan or one entry copy at a time, never across file I/O. */
@@ -17,12 +18,14 @@ static portMUX_TYPE s_mux = portMUX_INITIALIZER_UNLOCKED;
 #define UNLOCK()      taskEXIT_CRITICAL(&s_mux)
 #define ALLOC(n, sz)  heap_caps_calloc((n), (sz), MALLOC_CAP_SPIRAM)
 #define SYNC(f)       (fsync(fileno(f)) == 0)
+#define RETRY_WAIT()  vTaskDelay(pdMS_TO_TICKS(100))
 #else
 #include <stdlib.h>
 #define LOCK()        ((void)0)
 #define UNLOCK()      ((void)0)
 #define ALLOC(n, sz)  calloc((n), (sz))
 #define SYNC(f)       (true)
+#define RETRY_WAIT()  ((void)0)
 #define ESP_LOGI(...) ((void)0)
 #define ESP_LOGW(...) ((void)0)
 #endif
@@ -234,6 +237,7 @@ static load_t load_file(const char *path)
 {
     /* SD over SPI sometimes fails a single read. */
     for (int attempt = 0; attempt < 3; attempt++) {
+        if (attempt > 0) RETRY_WAIT();
         errno = 0;
         FILE *f = fopen(path, "rb");
         if (!f) {
@@ -262,7 +266,7 @@ uint32_t block_log_attach(const char *dir)
 
     load_t main_file = load_file(s_path);
     if (main_file == LOAD_FAILED) {
-        /* It may be readable next time, or on a PC: do not save over it. */
+        /* It may still be readable on a PC: do not save over it. */
         remove(s_bad);
         if (rename(s_path, s_bad) != 0) {
             ESP_LOGW(TAG, "%s cannot be read or moved: not saving this boot", s_path);

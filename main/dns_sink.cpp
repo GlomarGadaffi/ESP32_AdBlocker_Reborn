@@ -2136,9 +2136,10 @@ extern "C" void app_main(void)
     bypass_init();
     pause_init();
     query_log_init();
-    /* (#159) A 2 MB module has no PSRAM to spare: this table would take what
-     * the forward cache needs, and dns_task cannot start without that. */
-    if (esp_psram_get_size() >= 4u * 1024u * 1024u) block_log_init();
+    /* (#159) Modules with 4 MB of PSRAM or less have none to spare: this table
+     * would take what the forward cache and TLS need, and dns_task cannot start
+     * without its cache. */
+    if (esp_psram_get_size() > 4u * 1024u * 1024u) block_log_init();
     census_init();
 
 #if CONFIG_ADBLOCK_NET_ETH

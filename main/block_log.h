@@ -47,7 +47,9 @@ bool block_log_init(void);
  * number of domains restored.
  *
  * A file that exists but cannot be loaded is renamed to blocked.bad, never
- * overwritten. If even that fails, saving stays off for this boot. */
+ * overwritten, for recovery on a PC: the firmware does not read it back, and
+ * only the latest one is kept. If the rename fails, saving stays off for this
+ * boot. */
 uint32_t block_log_attach(const char *dir);
 
 typedef enum {
